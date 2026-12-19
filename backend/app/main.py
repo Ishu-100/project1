@@ -1,0 +1,43 @@
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.api.routes import auth, users
+from app.core.config import settings
+from app.core.database import get_db
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """Manage application startup and shutdown lifecycle."""
+    # Single controlled background expiry worker will be started/stopped here in Phase 3.
+    yield
+
+
+app = FastAPI(
+    title="ByteVox Event Ticket Booking API",
+    version="0.1.0",
+    description="Event ticket booking and seat reservation platform.",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(auth.router, prefix="/api")
+app.include_router(users.router, prefix="/api")
+
+
+@app.get("/api/health", tags=["Health"])
+def health_check(db: Session = Depends(get_db)) -> dict[str, str]:
+    """Verify API responsiveness and PostgreSQL database connectivity."""
+    db.execute(text("SELECT 1"))
+    return {"status": "ok", "database": "connected"}
