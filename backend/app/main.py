@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
@@ -5,16 +6,22 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.routes import auth, events, stats, users
+from app.api.routes import auth, events, reservations, stats, users
 from app.core.config import settings
 from app.core.database import get_db
+from app.tasks.expiry_worker import expiry_worker_loop
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     """Manage application startup and shutdown lifecycle."""
-    # Single controlled background expiry worker will be started/stopped here in Phase 3.
-    yield
+    stop_event = asyncio.Event()
+    worker_task = asyncio.create_task(expiry_worker_loop(stop_event))
+    try:
+        yield
+    finally:
+        stop_event.set()
+        await worker_task
 
 
 app = FastAPI(
@@ -36,6 +43,7 @@ app.include_router(auth.router, prefix="/api")
 app.include_router(users.router, prefix="/api")
 app.include_router(events.router, prefix="/api")
 app.include_router(stats.router, prefix="/api")
+app.include_router(reservations.router, prefix="/api")
 
 
 @app.get("/api/health", tags=["Health"])

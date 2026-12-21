@@ -90,6 +90,7 @@ class ReservationSeat(Base):
     reservation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     seat_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     event_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    price_at_reservation: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
 
     reservation = relationship("Reservation", back_populates="reservation_seats")
     seat = relationship("Seat", overlaps="reservation,reservation_seats")

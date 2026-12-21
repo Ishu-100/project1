@@ -134,7 +134,13 @@ def update_event(
     db: Session, event_id: UUID, payload: EventUpdateRequest
 ) -> EventResponse:
     """Update event fields; cancelling an event releases any active held reservations."""
-    event = get_event_or_404(db, event_id)
+    # Lock the event row first to match the reservation locking order (Event -> Reservation -> Seat)
+    event = db.scalar(select(Event).where(Event.id == event_id).with_for_update())
+    if event is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Event not found",
+        )
 
     if payload.title is not None:
         event.title = payload.title.strip()
@@ -147,13 +153,14 @@ def update_event(
     if payload.status is not None:
         event.status = payload.status
         if payload.status == EventStatus.CANCELLED:
-            # Cancel any active reservations and release HELD seats (never touch BOOKED seats)
+            # Lock active reservations in deterministic ID order, then HELD seats in deterministic ID order
             active_reservations = db.scalars(
                 select(Reservation)
                 .where(
                     Reservation.event_id == event.id,
                     Reservation.status == ReservationStatus.ACTIVE,
                 )
+                .order_by(Reservation.id.asc())
                 .with_for_update()
             ).all()
             for res in active_reservations:
@@ -162,6 +169,7 @@ def update_event(
             held_seats = db.scalars(
                 select(Seat)
                 .where(Seat.event_id == event.id, Seat.status == SeatStatus.HELD)
+                .order_by(Seat.id.asc())
                 .with_for_update()
             ).all()
             for seat in held_seats:
