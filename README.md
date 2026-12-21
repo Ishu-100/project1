@@ -126,3 +126,77 @@ To prevent double-booking and race conditions under concurrent requests:
   "detail": "Selected seats are no longer available: A1"
 }
 ```
+
+---
+
+## Phase 4: Simulated Payment & Booking Confirmation
+
+### Payment Simulation Flow & Status Definitions
+- **No Real Gateway / No Sensitive Card Storage**: Payment is simulated via `simulate_success` (`true` | `false`). No card numbers, CVVs, or credentials are ever stored.
+- **Payment Attempt Statuses (`payments.status`)**:
+  - `SUCCESS`: Payment succeeded; atomically linked to the created `Booking`.
+  - `FAILED`: Payment declined; recorded for audit while leaving the `ACTIVE` reservation and `HELD` seats intact until `expires_at` so the customer can retry.
+- **Booking Statuses (`bookings.payment_status` / `booking_status`)**:
+  - `PAID` / `CONFIRMED`: Reservation converted to a permanent booking (`BVX-YYYYMMDD-XXXXXXXX`).
+
+### Booking Confirmation Lifecycle (`POST /api/reservations/{reservation_id}/confirm`)
+1. Validates ownership (`reservation.user_id == current_user.id`) and optional `Idempotency-Key`.
+2. Acquires row locks in consistent order (`Event` → `Reservation` → `Seat`).
+3. Rechecks `reservation.status == ACTIVE` and `reservation.expires_at > clock_timestamp()` after locking.
+4. Validates optional client `amount` against the reservation's stored `price_at_reservation` snapshot total.
+5. On `simulate_success=false`: commits a `FAILED` payment attempt and returns `402 Payment Required` (reservation remains `ACTIVE`).
+6. On `simulate_success=true`: atomically creates `Booking`, creates `BookingSeat` snapshots, marks seats `BOOKED`, marks reservation `CONFIRMED`, and records a `SUCCESS` `Payment`.
+
+### Idempotency & Concurrency Guarantees
+- **Database Constraints**:
+  - `bookings.reservation_id` (`UNIQUE`): At most one booking per reservation.
+  - `bookings.idempotency_key` (`UNIQUE`): Safe client retries.
+  - `booking_seats.seat_id` (`UNIQUE`): A seat can never appear in two bookings.
+  - `uq_payments_one_success_per_reservation` (PostgreSQL partial unique index `WHERE status = 'SUCCESS'`): At most one successful payment per reservation.
+
+### Phase 4 API Endpoints
+
+| Method | Endpoint | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/reservations/{reservation_id}/confirm` | Bearer JWT (Owner) | Simulate payment & confirm booking atomically |
+| `GET` | `/api/bookings` | Bearer JWT | List current customer's booking history |
+| `GET` | `/api/bookings/{booking_id}` | Bearer JWT (Owner / `ADMIN`) | Get single booking receipt |
+
+**Example Confirmation Response (`200 OK`)**
+```json
+{
+  "id": "b1a2c3d4-0000-0000-0000-000000000010",
+  "booking_reference": "BVX-20261222-A1B2C3D4",
+  "reservation_id": "c1f2e3d4-1111-2222-3333-444455556666",
+  "user_id": "a1b2c3d4-0000-0000-0000-000000000001",
+  "event_id": "e1f2a3b4-0000-0000-0000-000000000002",
+  "event": {
+    "id": "e1f2a3b4-0000-0000-0000-000000000002",
+    "title": "ByteVox Tech Summit 2027",
+    "venue": "Grand Auditorium, Bengaluru",
+    "event_date": "2027-01-05T10:00:00+00:00",
+    "status": "ACTIVE"
+  },
+  "total_amount": "150.00",
+  "payment_status": "PAID",
+  "booking_status": "CONFIRMED",
+  "created_at": "2026-12-22T02:01:00+00:00",
+  "seats": [
+    {
+      "seat_id": "9a7f3a1c-4e1a-4b7b-9d2a-1234567890ab",
+      "row_label": "A",
+      "seat_number": 1,
+      "tier": "VIP",
+      "price_at_booking": "150.00"
+    }
+  ],
+  "payment": {
+    "id": "p1a2b3c4-0000-0000-0000-000000000020",
+    "transaction_reference": "PAY-20261222-11223344",
+    "amount": "150.00",
+    "status": "SUCCESS",
+    "failure_reason": null,
+    "created_at": "2026-12-22T02:01:00+00:00"
+  }
+}
+```
