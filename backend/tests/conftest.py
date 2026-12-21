@@ -14,7 +14,7 @@ def db_session():
     with SessionLocal() as session:
         session.execute(
             text(
-                "TRUNCATE TABLE booking_seats, bookings, reservation_seats, "
+                "TRUNCATE TABLE payments, booking_seats, bookings, reservation_seats, "
                 "reservations, seats, events, users RESTART IDENTITY CASCADE"
             )
         )

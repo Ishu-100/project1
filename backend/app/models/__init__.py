@@ -2,6 +2,8 @@ from app.models.booking import (
     Booking,
     BookingSeat,
     BookingStatus,
+    Payment,
+    PaymentAttemptStatus,
     PaymentStatus,
     Reservation,
     ReservationSeat,
@@ -23,5 +25,7 @@ __all__ = [
     "Booking",
     "BookingSeat",
     "BookingStatus",
+    "Payment",
+    "PaymentAttemptStatus",
     "PaymentStatus",
 ]
