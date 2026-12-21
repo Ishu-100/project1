@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import AdminRoute from './components/AdminRoute';
+import Footer from './components/Footer';
 import Navbar from './components/Navbar';
 import ProtectedRoute from './components/ProtectedRoute';
 import { AuthProvider } from './context/AuthContext';
@@ -8,29 +9,61 @@ import BookingDetailPage from './pages/BookingDetailPage';
 import BookingsPage from './pages/BookingsPage';
 import CheckoutPage from './pages/CheckoutPage';
 import EventDetailPage from './pages/EventDetailPage';
+import EventOverviewPage from './pages/EventOverviewPage';
 import EventsPage from './pages/EventsPage';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
 import ReservationsPage from './pages/ReservationsPage';
 
+function LegacyLightSurface({ children }) {
+  return (
+    <div className="flow-root min-h-[calc(100vh-11rem)] bg-slate-50 text-slate-900">
+      {children}
+    </div>
+  );
+}
+
 export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <div className="min-h-screen bg-slate-50 text-slate-900">
+        <div className="flex min-h-screen flex-col bg-[#101216] text-[#E8EDF3]">
           <Navbar />
-          <main className="pb-12">
+          <main className="flex-1">
             <Routes>
               <Route path="/" element={<EventsPage />} />
-              <Route path="/login" element={<LoginPage />} />
-              <Route path="/register" element={<RegisterPage />} />
-              <Route path="/events/:eventId" element={<EventDetailPage />} />
-
+              <Route
+                path="/login"
+                element={
+                  <LegacyLightSurface>
+                    <LoginPage />
+                  </LegacyLightSurface>
+                }
+              />
+              <Route
+                path="/register"
+                element={
+                  <LegacyLightSurface>
+                    <RegisterPage />
+                  </LegacyLightSurface>
+                }
+              />
+              <Route path="/events/:eventId" element={<EventOverviewPage />} />
+              <Route
+                path="/events/:eventId/seats"
+                element={
+                  <LegacyLightSurface>
+                    <EventDetailPage />
+                  </LegacyLightSurface>
+                }
+              />
               <Route
                 path="/checkout/:reservationId"
                 element={
                   <ProtectedRoute>
-                    <CheckoutPage />
+                    <LegacyLightSurface>
+                      <CheckoutPage />
+                    </LegacyLightSurface>
                   </ProtectedRoute>
                 }
               />
@@ -38,7 +71,9 @@ export default function App() {
                 path="/reservations"
                 element={
                   <ProtectedRoute>
-                    <ReservationsPage />
+                    <LegacyLightSurface>
+                      <ReservationsPage />
+                    </LegacyLightSurface>
                   </ProtectedRoute>
                 }
               />
@@ -46,7 +81,9 @@ export default function App() {
                 path="/bookings"
                 element={
                   <ProtectedRoute>
-                    <BookingsPage />
+                    <LegacyLightSurface>
+                      <BookingsPage />
+                    </LegacyLightSurface>
                   </ProtectedRoute>
                 }
               />
@@ -54,7 +91,9 @@ export default function App() {
                 path="/bookings/:bookingId"
                 element={
                   <ProtectedRoute>
-                    <BookingDetailPage />
+                    <LegacyLightSurface>
+                      <BookingDetailPage />
+                    </LegacyLightSurface>
                   </ProtectedRoute>
                 }
               />
@@ -62,13 +101,16 @@ export default function App() {
                 path="/admin"
                 element={
                   <AdminRoute>
-                    <AdminDashboardPage />
+                    <LegacyLightSurface>
+                      <AdminDashboardPage />
+                    </LegacyLightSurface>
                   </AdminRoute>
                 }
               />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </main>
+          <Footer />
         </div>
       </BrowserRouter>
     </AuthProvider>
