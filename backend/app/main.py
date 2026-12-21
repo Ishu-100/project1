@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.routes import auth, bookings, events, reservations, stats, users
+from app.api.routes import admin, auth, bookings, events, reservations, stats, users
 from app.core.config import settings
 from app.core.database import get_db
 from app.tasks.expiry_worker import expiry_worker_loop
@@ -45,6 +45,7 @@ app.include_router(events.router, prefix="/api")
 app.include_router(stats.router, prefix="/api")
 app.include_router(reservations.router, prefix="/api")
 app.include_router(bookings.router, prefix="/api")
+app.include_router(admin.router, prefix="/api")
 
 
 @app.get("/api/health", tags=["Health"])

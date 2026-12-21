@@ -22,10 +22,13 @@ from app.models.booking import (
 from app.models.event import Event, EventStatus, Seat, SeatStatus
 from app.models.user import User, UserRole
 from app.schemas.booking import (
+    AdminBookingCustomerSummary,
+    AdminBookingResponse,
     BookingConfirmRequest,
     BookingEventSummary,
     BookingResponse,
     BookingSeatResponse,
+    PaginatedAdminBookingsResponse,
     PaymentSummary,
 )
 
@@ -317,3 +320,47 @@ def get_booking_detail(
             detail="Not authorized to view this booking",
         )
     return _build_booking_response(db, booking)
+
+
+def list_admin_bookings(
+    db: Session,
+    event_id: UUID | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> PaginatedAdminBookingsResponse:
+    """List bookings across all customers for administrators with optional event filtering."""
+    base_filter = []
+    if event_id is not None:
+        base_filter.append(Booking.event_id == event_id)
+
+    total = db.scalar(
+        select(func.count(Booking.id)).where(*base_filter)
+    ) or 0
+
+    bookings = list(
+        db.scalars(
+            select(Booking)
+            .where(*base_filter)
+            .order_by(Booking.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        ).all()
+    )
+
+    items: list[AdminBookingResponse] = []
+    for booking in bookings:
+        base_resp = _build_booking_response(db, booking)
+        customer = db.get(User, booking.user_id)
+        items.append(
+            AdminBookingResponse(
+                **base_resp.model_dump(),
+                customer=AdminBookingCustomerSummary.model_validate(customer),
+            )
+        )
+
+    return PaginatedAdminBookingsResponse(
+        total=int(total),
+        limit=limit,
+        offset=offset,
+        items=items,
+    )

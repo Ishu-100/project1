@@ -56,3 +56,22 @@ class BookingResponse(BaseModel):
     created_at: datetime
     seats: list[BookingSeatResponse]
     payment: PaymentSummary | None = None
+
+
+class AdminBookingCustomerSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    email: str
+
+
+class AdminBookingResponse(BookingResponse):
+    customer: AdminBookingCustomerSummary
+
+
+class PaginatedAdminBookingsResponse(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: list[AdminBookingResponse]

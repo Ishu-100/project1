@@ -40,6 +40,11 @@ export default function Navbar() {
                 <NavLink to="/bookings" className={navLinkClass}>
                   My Bookings
                 </NavLink>
+                {user.role === 'ADMIN' && (
+                  <NavLink to="/admin" className={navLinkClass}>
+                    Admin Dashboard
+                  </NavLink>
+                )}
               </>
             )}
           </nav>
@@ -80,7 +85,7 @@ export default function Navbar() {
       </div>
 
       {user && (
-        <nav className="flex items-center gap-2 border-t border-slate-100 px-4 py-2 sm:hidden">
+        <nav className="flex flex-wrap items-center gap-2 border-t border-slate-100 px-4 py-2 sm:hidden">
           <NavLink to="/" end className={navLinkClass}>
             Events
           </NavLink>
@@ -90,6 +95,11 @@ export default function Navbar() {
           <NavLink to="/bookings" className={navLinkClass}>
             Bookings
           </NavLink>
+          {user.role === 'ADMIN' && (
+            <NavLink to="/admin" className={navLinkClass}>
+              Admin
+            </NavLink>
+          )}
         </nav>
       )}
     </header>
