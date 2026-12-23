@@ -54,9 +54,7 @@ export default function App() {
                 path="/checkout/:reservationId"
                 element={
                   <ProtectedRoute>
-                    <LegacyLightSurface>
-                      <CheckoutPage />
-                    </LegacyLightSurface>
+                    <CheckoutPage />
                   </ProtectedRoute>
                 }
               />
@@ -84,9 +82,7 @@ export default function App() {
                 path="/bookings/:bookingId"
                 element={
                   <ProtectedRoute>
-                    <LegacyLightSurface>
-                      <BookingDetailPage />
-                    </LegacyLightSurface>
+                    <BookingDetailPage />
                   </ProtectedRoute>
                 }
               />
