@@ -49,14 +49,7 @@ export default function App() {
                 }
               />
               <Route path="/events/:eventId" element={<EventOverviewPage />} />
-              <Route
-                path="/events/:eventId/seats"
-                element={
-                  <LegacyLightSurface>
-                    <EventDetailPage />
-                  </LegacyLightSurface>
-                }
-              />
+              <Route path="/events/:eventId/seats" element={<EventDetailPage />} />
               <Route
                 path="/checkout/:reservationId"
                 element={

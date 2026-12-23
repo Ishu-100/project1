@@ -1,10 +1,27 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Calendar,
+  Clock,
+  MapPin,
+  RefreshCw,
+  Ticket,
+  X,
+} from 'lucide-react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { getErrorMessage } from '../api/client';
 import { fetchEventById, fetchEventSeats } from '../api/events';
-import { createReservation } from '../api/reservations';
+import {
+  cancelReservation,
+  createReservation,
+  fetchMyReservations,
+} from '../api/reservations';
+import Badge from '../components/ui/Badge';
+import Button from '../components/ui/Button';
 import { useAuth } from '../context/AuthContext';
-import { formatCurrency, formatDateTime } from '../utils/format';
+import { formatCountdown, formatCurrency, formatDateTime } from '../utils/format';
 
 const MAX_SELECTABLE_SEATS = 20;
 
@@ -17,15 +34,22 @@ export default function EventDetailPage() {
   const [event, setEvent] = useState(null);
   const [seats, setSeats] = useState([]);
   const [selectedIds, setSelectedIds] = useState([]);
+  const [activeHold, setActiveHold] = useState(null);
+  const [holdSecondsLeft, setHoldSecondsLeft] = useState(0);
+
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [reserving, setReserving] = useState(false);
+  const [cancellingHold, setCancellingHold] = useState(false);
   const [error, setError] = useState('');
   const [bannerError, setBannerError] = useState('');
 
   const loadData = useCallback(
     async ({ silent = false } = {}) => {
       if (!silent) setLoading(true);
+      else setRefreshing(true);
       setError('');
+
       try {
         const [evData, seatData] = await Promise.all([
           fetchEventById(eventId),
@@ -33,20 +57,40 @@ export default function EventDetailPage() {
         ]);
         setEvent(evData);
         setSeats(seatData);
-        // Drop any selected seats that are no longer AVAILABLE
+
         const availableSet = new Set(
           seatData.filter((s) => s.status === 'AVAILABLE').map((s) => s.id)
         );
         setSelectedIds((prev) => prev.filter((id) => availableSet.has(id)));
+
+        if (user) {
+          try {
+            const myRes = await fetchMyReservations();
+            const activeForEvent = myRes.find(
+              (r) =>
+                r.event_id === eventId &&
+                r.status === 'ACTIVE' &&
+                (r.remaining_seconds ?? 0) > 0
+            );
+            setActiveHold(activeForEvent || null);
+            setHoldSecondsLeft(activeForEvent?.remaining_seconds ?? 0);
+          } catch {
+            // Non-blocking: ignore reservation lookup failure if token just expired
+          }
+        } else {
+          setActiveHold(null);
+          setHoldSecondsLeft(0);
+        }
       } catch (err) {
         if (!silent) {
-          setError(getErrorMessage(err, 'Failed to load event details.'));
+          setError(getErrorMessage(err, 'Failed to load seat map.'));
         }
       } finally {
-        if (!silent) setLoading(false);
+        setLoading(false);
+        setRefreshing(false);
       }
     },
-    [eventId]
+    [eventId, user]
   );
 
   useEffect(() => {
@@ -55,13 +99,32 @@ export default function EventDetailPage() {
     return () => clearInterval(interval);
   }, [loadData]);
 
+  // Display countdown for any existing active hold anchored to server remaining_seconds
+  useEffect(() => {
+    if (!activeHold || activeHold.status !== 'ACTIVE') return undefined;
+    const deadline = Date.now() + (activeHold.remaining_seconds ?? 0) * 1000;
+    const timer = setInterval(() => {
+      const diff = Math.max(0, Math.floor((deadline - Date.now()) / 1000));
+      setHoldSecondsLeft(diff);
+      if (diff === 0) {
+        loadData({ silent: true });
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [activeHold, loadData]);
+
   const seatsByRow = useMemo(() => {
     const grouped = {};
     for (const seat of seats) {
       if (!grouped[seat.row_label]) grouped[seat.row_label] = [];
       grouped[seat.row_label].push(seat);
     }
-    return Object.entries(grouped).sort(([a], [b]) => a.localeCompare(b));
+    return Object.entries(grouped)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([rowLabel, rowSeats]) => [
+        rowLabel,
+        [...rowSeats].sort((a, b) => a.seat_number - b.seat_number),
+      ]);
   }, [seats]);
 
   const tierPricing = useMemo(() => {
@@ -73,7 +136,14 @@ export default function EventDetailPage() {
   }, [seats]);
 
   const selectedSeats = useMemo(
-    () => seats.filter((s) => selectedIds.includes(s.id)),
+    () =>
+      seats
+        .filter((s) => selectedIds.includes(s.id))
+        .sort((a, b) =>
+          a.row_label === b.row_label
+            ? a.seat_number - b.seat_number
+            : a.row_label.localeCompare(b.row_label)
+        ),
     [seats, selectedIds]
   );
 
@@ -90,7 +160,7 @@ export default function EventDetailPage() {
         return prev.filter((id) => id !== seat.id);
       }
       if (prev.length >= MAX_SELECTABLE_SEATS) {
-        setBannerError(`You can select at most ${MAX_SELECTABLE_SEATS} seats per reservation.`);
+        setBannerError(`Maximum ${MAX_SELECTABLE_SEATS} seats can be reserved per transaction.`);
         return prev;
       }
       return [...prev, seat.id];
@@ -102,7 +172,7 @@ export default function EventDetailPage() {
       navigate('/login', { state: { from: location } });
       return;
     }
-    if (selectedIds.length === 0) return;
+    if (selectedIds.length === 0 || reserving) return;
 
     setReserving(true);
     setBannerError('');
@@ -120,222 +190,404 @@ export default function EventDetailPage() {
     }
   };
 
+  const handleCancelActiveHold = async () => {
+    if (!activeHold || cancellingHold) return;
+    setCancellingHold(true);
+    setBannerError('');
+    try {
+      await cancelReservation(activeHold.id);
+      setActiveHold(null);
+      setHoldSecondsLeft(0);
+      await loadData({ silent: true });
+    } catch (err) {
+      setBannerError(getErrorMessage(err, 'Failed to cancel active hold.'));
+    } finally {
+      setCancellingHold(false);
+    }
+  };
+
   if (loading) {
     return (
-      <div className="mx-auto max-w-6xl px-4 py-12 text-center">
-        <div className="mx-auto h-8 w-8 animate-spin rounded-full border-4 border-indigo-600 border-t-transparent" />
-        <p className="mt-3 text-sm text-slate-500">Loading event and seat map...</p>
+      <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6">
+        <div className="h-24 animate-pulse rounded-2xl border border-[#292F38] bg-[#191D23]" />
+        <div className="mt-8 grid gap-8 lg:grid-cols-12">
+          <div className="h-96 animate-pulse rounded-2xl border border-[#292F38] bg-[#191D23] lg:col-span-8" />
+          <div className="h-80 animate-pulse rounded-2xl border border-[#292F38] bg-[#191D23] lg:col-span-4" />
+        </div>
       </div>
     );
   }
 
   if (error || !event) {
     return (
-      <div className="mx-auto max-w-3xl px-4 py-12">
-        <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center">
-          <p className="text-sm font-medium text-red-700">{error || 'Event not found.'}</p>
-          <Link
-            to="/"
-            className="mt-4 inline-block rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white"
-          >
-            Back to Events
-          </Link>
+      <div className="mx-auto max-w-2xl px-4 py-20 text-center">
+        <div className="rounded-2xl border border-[#292F38] bg-[#191D23] p-10">
+          <p className="font-display text-xl font-semibold text-[#E8EDF3]">
+            Unable to Load Seat Map
+          </p>
+          <p className="mt-2 text-sm text-[#B9C1CC]">{error || 'Event not found.'}</p>
+          <div className="mt-6 flex justify-center gap-3">
+            <Button variant="secondary" onClick={() => loadData()}>
+              Retry
+            </Button>
+            <Link
+              to="/"
+              className="inline-flex items-center rounded-xl bg-[#769BCB] px-5 py-2.5 text-sm font-semibold text-[#101216]"
+            >
+              Back to Events
+            </Link>
+          </div>
         </div>
       </div>
     );
   }
 
+  const isEventActive = event.status === 'ACTIVE';
+
   return (
-    <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-      <Link to="/" className="text-sm font-medium text-indigo-600 hover:text-indigo-700">
-        &larr; Back to Events
-      </Link>
+    <div className="bg-[#101216] pb-32 text-[#E8EDF3] lg:pb-16">
+      {/* A. PAGE HEADER */}
+      <header className="border-b border-[#292F38] bg-[#14171c]">
+        <div className="mx-auto max-w-6xl px-4 py-7 sm:px-6">
+          <Link
+            to={`/events/${eventId}`}
+            className="inline-flex items-center gap-2 text-xs font-medium uppercase tracking-widest text-[#B9C1CC] transition-colors hover:text-[#E8EDF3]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to Event Details
+          </Link>
 
-      {/* Event Header */}
-      <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                  event.status === 'ACTIVE'
-                    ? 'bg-emerald-50 text-emerald-700'
-                    : 'bg-red-50 text-red-700'
-                }`}
-              >
-                {event.status}
-              </span>
-              <span className="text-xs text-slate-500">
-                {event.seat_summary.available_seats} of {event.seat_summary.total_seats} seats available
-              </span>
-            </div>
-            <h1 className="mt-2 text-2xl font-bold text-slate-900 sm:text-3xl">{event.title}</h1>
-            <p className="mt-2 max-w-2xl text-sm text-slate-600">
-              {event.description || 'Live event.'}
-            </p>
-            <div className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-700">
-              <span>
-                <strong>Date:</strong> {formatDateTime(event.event_date)}
-              </span>
-              <span>
-                <strong>Venue:</strong> {event.venue}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-3">
-            {tierPricing.map(([tier, price]) => (
-              <div
-                key={tier}
-                className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-right"
-              >
-                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{tier}</p>
-                <p className="text-lg font-bold text-slate-900">{formatCurrency(price)}</p>
+          <div className="mt-4 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+            <div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Badge tone={isEventActive ? 'available' : 'soldout'}>
+                  {isEventActive
+                    ? `${event.seat_summary.available_seats} of ${event.seat_summary.total_seats} available`
+                    : 'Cancelled'}
+                </Badge>
+                {tierPricing.map(([tier, price]) => (
+                  <Badge key={tier} tone="neutral">
+                    {tier} &bull; {formatCurrency(price)}
+                  </Badge>
+                ))}
               </div>
-            ))}
+
+              <h1 className="mt-2.5 font-display text-2xl font-bold tracking-tight text-[#E8EDF3] sm:text-3xl">
+                {event.title}
+              </h1>
+
+              <div className="mt-2.5 flex flex-wrap gap-x-6 gap-y-1.5 text-xs text-[#B9C1CC] sm:text-sm">
+                <span className="inline-flex items-center gap-1.5">
+                  <Calendar className="h-3.5 w-3.5 text-[#769BCB]" />
+                  {formatDateTime(event.event_date)}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <MapPin className="h-3.5 w-3.5 text-[#769BCB]" />
+                  {event.venue}
+                </span>
+              </div>
+            </div>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              type="button"
+              onClick={() => loadData({ silent: true })}
+              disabled={refreshing}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span>{refreshing ? 'Syncing...' : 'Refresh Seats'}</span>
+            </Button>
           </div>
+        </div>
+      </header>
+
+      <div className="mx-auto max-w-6xl px-4 pt-8 sm:px-6">
+        {/* Active Hold Banner (if customer navigated back from checkout or refreshed) */}
+        {activeHold && holdSecondsLeft > 0 && (
+          <div className="mb-6 flex flex-col justify-between gap-4 rounded-2xl border border-[#769BCB]/40 bg-[#191D23] p-5 sm:flex-row sm:items-center">
+            <div className="flex items-start gap-3">
+              <Clock className="mt-0.5 h-5 w-5 shrink-0 text-[#769BCB]" />
+              <div>
+                <p className="font-display text-sm font-semibold text-[#E8EDF3]">
+                  You have an active 5-minute seat hold (
+                  <span className="font-mono text-[#769BCB]">
+                    {formatCountdown(holdSecondsLeft)}
+                  </span>{' '}
+                  remaining)
+                </p>
+                <p className="mt-0.5 text-xs text-[#B9C1CC]">
+                  Seats: {activeHold.seats.map((s) => `${s.row_label}${s.seat_number}`).join(', ')}{' '}
+                  &bull; Total {formatCurrency(activeHold.total_amount)}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                type="button"
+                disabled={cancellingHold}
+                onClick={handleCancelActiveHold}
+              >
+                {cancellingHold ? 'Releasing...' : 'Release Hold'}
+              </Button>
+              <Button
+                size="sm"
+                type="button"
+                onClick={() => navigate(`/checkout/${activeHold.id}`)}
+              >
+                <span>Resume Checkout</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* Error / Conflict Banner */}
+        {bannerError && (
+          <div className="mb-6 flex items-start gap-3 rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3.5 text-sm text-rose-200">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+            <span>{bannerError}</span>
+          </div>
+        )}
+
+        {/* MAIN GRID: B. SEAT MAP + C. BOOKING SUMMARY */}
+        <div className="grid gap-8 lg:grid-cols-12">
+          {/* B. SEAT MAP */}
+          <section className="rounded-2xl border border-[#292F38] bg-[#191D23] p-5 sm:p-8 lg:col-span-8">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#292F38] pb-4">
+              <div>
+                <h2 className="font-display text-lg font-bold text-[#E8EDF3]">
+                  Interactive Seat Map
+                </h2>
+                <p className="text-xs text-[#B9C1CC]">
+                  Select up to {MAX_SELECTABLE_SEATS} available seats. Held and booked seats are
+                  locked.
+                </p>
+              </div>
+            </div>
+
+            {/* Stage / Screen Indicator */}
+            <div className="mx-auto mt-6 mb-8 max-w-md">
+              <div className="h-2 rounded-full bg-gradient-to-r from-transparent via-[#769BCB]/70 to-transparent" />
+              <p className="mt-2 text-center text-[11px] font-semibold uppercase tracking-[0.28em] text-[#B9C1CC]/70">
+                Stage / Screen
+              </p>
+            </div>
+
+            {/* Seat Rows (horizontally scrollable on narrow screens) */}
+            <div className="space-y-3 overflow-x-auto pb-3">
+              {seatsByRow.map(([rowLabel, rowSeats]) => (
+                <div key={rowLabel} className="flex min-w-max items-center justify-center gap-3">
+                  <span className="w-6 text-center font-display text-xs font-bold text-[#B9C1CC]/70">
+                    {rowLabel}
+                  </span>
+
+                  <div className="flex gap-2">
+                    {rowSeats.map((seat) => {
+                      const isSelected = selectedIds.includes(seat.id);
+                      const isAvailable = seat.status === 'AVAILABLE' && isEventActive;
+                      const isHeld = seat.status === 'HELD';
+                      const isBooked = seat.status === 'BOOKED';
+                      const isVip = seat.tier === 'VIP';
+
+                      let seatClasses =
+                        'border-[#343c47] bg-[#101216] text-[#E8EDF3] hover:border-[#769BCB]/80 hover:bg-[#232934] cursor-pointer';
+                      if (isSelected) {
+                        seatClasses =
+                          'border-[#769BCB] bg-[#769BCB] text-[#101216] shadow-md shadow-[#769BCB]/25 scale-[1.04] cursor-pointer';
+                      } else if (isHeld) {
+                        seatClasses =
+                          'border-amber-500/30 bg-amber-500/10 text-amber-300/75 cursor-not-allowed';
+                      } else if (isBooked) {
+                        seatClasses =
+                          'border-[#292F38] bg-[#13161b] text-[#B9C1CC]/25 cursor-not-allowed';
+                      } else if (!isEventActive) {
+                        seatClasses =
+                          'border-[#292F38] bg-[#13161b] text-[#B9C1CC]/30 cursor-not-allowed';
+                      } else if (isVip) {
+                        seatClasses =
+                          'border-[#769BCB]/50 bg-[#18202c] text-[#E8EDF3] hover:border-[#769BCB] hover:bg-[#769BCB]/20 cursor-pointer';
+                      }
+
+                      return (
+                        <button
+                          key={seat.id}
+                          type="button"
+                          disabled={!isAvailable}
+                          onClick={() => toggleSeat(seat)}
+                          aria-pressed={isSelected}
+                          aria-label={`Seat ${seat.row_label}${seat.seat_number}, ${seat.tier}, ${formatCurrency(seat.price)}, ${isSelected ? 'Selected' : seat.status}`}
+                          title={`${seat.row_label}${seat.seat_number} • ${seat.tier} • ${formatCurrency(seat.price)} (${seat.status})`}
+                          className={`flex h-11 w-11 flex-col items-center justify-center rounded-xl border text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#769BCB] ${seatClasses}`}
+                        >
+                          <span className={isBooked ? 'line-through' : ''}>
+                            {seat.row_label}
+                            {seat.seat_number}
+                          </span>
+                          {isVip && (
+                            <span
+                              className={`text-[9px] uppercase leading-none ${
+                                isSelected
+                                  ? 'text-[#101216]/80'
+                                  : isBooked
+                                    ? 'text-[#B9C1CC]/25'
+                                    : 'text-[#769BCB]'
+                              }`}
+                            >
+                              VIP
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <span className="w-6 text-center font-display text-xs font-bold text-[#B9C1CC]/70">
+                    {rowLabel}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {/* Compact Legend */}
+            <div className="mt-7 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 border-t border-[#292F38] pt-5 text-xs text-[#B9C1CC]">
+              <span className="inline-flex items-center gap-2">
+                <span className="h-4 w-4 rounded border border-[#343c47] bg-[#101216]" />
+                Available
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <span className="h-4 w-4 rounded border border-[#769BCB]/50 bg-[#18202c]" />
+                VIP Available
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <span className="h-4 w-4 rounded border border-[#769BCB] bg-[#769BCB]" />
+                Selected
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <span className="h-4 w-4 rounded border border-amber-500/30 bg-amber-500/10" />
+                Held
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <span className="h-4 w-4 rounded border border-[#292F38] bg-[#13161b]" />
+                Booked
+              </span>
+            </div>
+          </section>
+
+          {/* C. BOOKING SUMMARY PANEL */}
+          <aside className="lg:col-span-4">
+            <div className="sticky top-24 rounded-2xl border border-[#292F38] bg-[#191D23] p-6">
+              <div className="flex items-center justify-between border-b border-[#292F38] pb-4">
+                <h2 className="font-display text-lg font-bold text-[#E8EDF3]">
+                  Booking Summary
+                </h2>
+                <span className="rounded-full bg-[#292F38] px-2.5 py-0.5 text-xs font-medium text-[#E8EDF3]">
+                  {selectedSeats.length} selected
+                </span>
+              </div>
+
+              {selectedSeats.length === 0 ? (
+                <div className="mt-6 rounded-xl border border-dashed border-[#292F38] bg-[#101216]/50 p-6 text-center">
+                  <Ticket className="mx-auto h-5 w-5 text-[#769BCB]/70" />
+                  <p className="mt-2 text-sm text-[#B9C1CC]">
+                    Select available seats on the map to build your reservation.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="mt-4 flex items-center justify-between">
+                    <span className="text-xs text-[#B9C1CC]">Selected Seats</span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedIds([])}
+                      className="inline-flex items-center gap-1 text-xs text-[#B9C1CC] hover:text-[#E8EDF3]"
+                    >
+                      <X className="h-3 w-3" />
+                      Clear
+                    </button>
+                  </div>
+
+                  <ul className="mt-3 max-h-60 divide-y divide-[#292F38] overflow-y-auto pr-1">
+                    {selectedSeats.map((s) => (
+                      <li key={s.id} className="flex items-center justify-between py-2.5 text-sm">
+                        <div className="flex items-center gap-2">
+                          <span className="font-display font-semibold text-[#E8EDF3]">
+                            {s.row_label}
+                            {s.seat_number}
+                          </span>
+                          <span className="rounded bg-[#292F38] px-1.5 py-0.5 text-[10px] font-medium uppercase text-[#B9C1CC]">
+                            {s.tier}
+                          </span>
+                        </div>
+                        <span className="font-medium text-[#E8EDF3]">
+                          {formatCurrency(s.price)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+
+              <div className="mt-5 flex items-baseline justify-between border-t border-[#292F38] pt-4">
+                <span className="text-sm text-[#B9C1CC]">Total Amount</span>
+                <span className="font-display text-2xl font-bold text-[#E8EDF3]">
+                  {formatCurrency(totalPrice)}
+                </span>
+              </div>
+
+              <p className="mt-2 text-[11px] leading-relaxed text-[#B9C1CC]/75">
+                Seats are held for 5 minutes upon reservation. Final expiry is enforced by the
+                server.
+              </p>
+
+              <Button
+                size="lg"
+                type="button"
+                disabled={selectedSeats.length === 0 || reserving || !isEventActive}
+                onClick={handleReserve}
+                className="mt-5 w-full"
+              >
+                <span>
+                  {reserving
+                    ? 'Reserving Seats...'
+                    : !isEventActive
+                      ? 'Event Cancelled'
+                      : user
+                        ? `Reserve ${selectedSeats.length || ''} Seat${selectedSeats.length === 1 ? '' : 's'}`
+                        : 'Sign in to Reserve'}
+                </span>
+                {!reserving && isEventActive && <ArrowRight className="h-4 w-4" />}
+              </Button>
+            </div>
+          </aside>
         </div>
       </div>
 
-      {bannerError && (
-        <div className="mt-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
-          {bannerError}
-        </div>
-      )}
-
-      {/* Main Content: Seat Map + Selection Summary */}
-      <div className="mt-6 grid gap-6 lg:grid-cols-3">
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm lg:col-span-2">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
-            <h2 className="text-lg font-bold text-slate-900">Select Your Seats</h2>
-            <button
-              type="button"
-              onClick={() => loadData({ silent: true })}
-              className="text-xs font-medium text-indigo-600 hover:text-indigo-700"
-            >
-              Refresh Availability
-            </button>
+      {/* MOBILE STICKY SUMMARY & CTA */}
+      <div className="fixed inset-x-0 bottom-0 z-20 border-t border-[#292F38] bg-[#101216]/95 px-4 py-3 backdrop-blur-md lg:hidden">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
+          <div>
+            <p className="text-[11px] uppercase tracking-wider text-[#B9C1CC]/75">
+              {selectedSeats.length} seat{selectedSeats.length === 1 ? '' : 's'} selected
+            </p>
+            <p className="font-display text-lg font-bold text-[#E8EDF3]">
+              {formatCurrency(totalPrice)}
+            </p>
           </div>
-
-          {/* Stage Indicator */}
-          <div className="mx-auto mt-5 mb-6 max-w-md rounded-lg bg-slate-800 py-1.5 text-center text-xs font-semibold uppercase tracking-widest text-slate-200">
-            Stage / Screen
-          </div>
-
-          {/* Seat Rows */}
-          <div className="space-y-3 overflow-x-auto pb-2">
-            {seatsByRow.map(([rowLabel, rowSeats]) => (
-              <div key={rowLabel} className="flex items-center justify-center gap-2">
-                <span className="w-6 text-center text-xs font-bold text-slate-500">{rowLabel}</span>
-                <div className="flex gap-2">
-                  {rowSeats.map((seat) => {
-                    const isSelected = selectedIds.includes(seat.id);
-                    const isAvailable = seat.status === 'AVAILABLE';
-                    const isHeld = seat.status === 'HELD';
-                    const isBooked = seat.status === 'BOOKED';
-
-                    let seatStyle =
-                      'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 cursor-pointer';
-                    if (isSelected) {
-                      seatStyle =
-                        'border-indigo-600 bg-indigo-600 text-white shadow-sm cursor-pointer';
-                    } else if (isHeld) {
-                      seatStyle =
-                        'border-amber-300 bg-amber-100 text-amber-800 cursor-not-allowed opacity-80';
-                    } else if (isBooked) {
-                      seatStyle =
-                        'border-slate-300 bg-slate-200 text-slate-500 cursor-not-allowed opacity-75';
-                    }
-
-                    return (
-                      <button
-                        key={seat.id}
-                        type="button"
-                        disabled={!isAvailable}
-                        onClick={() => toggleSeat(seat)}
-                        title={`${seat.row_label}${seat.seat_number} • ${seat.tier} • ${formatCurrency(seat.price)} (${seat.status})`}
-                        className={`flex h-10 w-10 flex-col items-center justify-center rounded-lg border text-xs font-semibold transition-colors ${seatStyle}`}
-                      >
-                        <span>{seat.row_label}{seat.seat_number}</span>
-                        {seat.tier === 'VIP' && !isBooked && (
-                          <span className="text-[9px] leading-none opacity-80">VIP</span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Legend */}
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-5 border-t border-slate-100 pt-4 text-xs text-slate-600">
-            <div className="flex items-center gap-1.5">
-              <span className="h-4 w-4 rounded border border-emerald-300 bg-emerald-50" />
-              <span>Available</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="h-4 w-4 rounded border border-indigo-600 bg-indigo-600" />
-              <span>Selected</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="h-4 w-4 rounded border border-amber-300 bg-amber-100" />
-              <span>Held (Reserved)</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="h-4 w-4 rounded border border-slate-300 bg-slate-200" />
-              <span>Booked</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Selection Summary Panel */}
-        <aside className="h-fit rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-lg font-bold text-slate-900">Your Selection</h2>
-          <p className="mt-1 text-xs text-slate-500">
-            Select up to {MAX_SELECTABLE_SEATS} available seats to hold for 5 minutes.
-          </p>
-
-          {selectedSeats.length === 0 ? (
-            <div className="mt-6 rounded-xl border border-dashed border-slate-200 p-6 text-center text-sm text-slate-500">
-              Click available seats on the map to begin.
-            </div>
-          ) : (
-            <ul className="mt-4 divide-y divide-slate-100">
-              {selectedSeats.map((s) => (
-                <li key={s.id} className="flex items-center justify-between py-2.5 text-sm">
-                  <div>
-                    <span className="font-semibold text-slate-800">
-                      Seat {s.row_label}{s.seat_number}
-                    </span>
-                    <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">
-                      {s.tier}
-                    </span>
-                  </div>
-                  <span className="font-medium text-slate-900">{formatCurrency(s.price)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          <div className="mt-4 flex items-center justify-between border-t border-slate-200 pt-4">
-            <span className="text-sm font-medium text-slate-600">Total Amount</span>
-            <span className="text-xl font-bold text-slate-900">{formatCurrency(totalPrice)}</span>
-          </div>
-
-          <button
+          <Button
+            size="md"
             type="button"
-            disabled={selectedSeats.length === 0 || reserving || event.status !== 'ACTIVE'}
+            disabled={selectedSeats.length === 0 || reserving || !isEventActive}
             onClick={handleReserve}
-            className="mt-5 w-full rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {reserving
-              ? 'Reserving Seats...'
-              : user
-                ? `Reserve ${selectedSeats.length || ''} Seat${selectedSeats.length === 1 ? '' : 's'}`
-                : 'Sign in to Reserve Seats'}
-          </button>
-        </aside>
+            <span>
+              {reserving ? 'Reserving...' : user ? 'Reserve Seats' : 'Sign in'}
+            </span>
+            {!reserving && isEventActive && <ArrowRight className="h-4 w-4" />}
+          </Button>
+        </div>
       </div>
     </div>
   );
